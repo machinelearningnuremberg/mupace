@@ -1,166 +1,188 @@
-# mupace
+<div align="center">
 
-A meta-learned learning rate scheduler for Muon. No manual tuning needed.
+<h1><img src="assets/logo-title.svg" alt="MuPACE logo" width="72" align="absmiddle">&ensp;MuPACE</h1>
 
-Give it a model, a dataset, and a training budget. You get back a model ready to use. No learning rates to pick, no scheduler to configure, no training loop to write.
+[![ICLR 2027](https://img.shields.io/badge/ICLR-2027-blue.svg)](https://arxiv.org/abs/2610.28072)
+[![arXiv](https://img.shields.io/badge/arXiv-2610.28072-b31b1b.svg)](https://arxiv.org/abs/2610.28072)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/)
+[![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-green.svg)](https://github.com/machinelearningnuremberg/mupace/blob/main/LICENSE)
 
-Under the hood, a meta-learned learning rate scheduler automatically controls the learning rate of the Muon optimizer throughout training.
+**LoRA fine-tuning with Muon. No learning rate to tune.**
 
-We demonstrate a proof of concept with support for Qwen models using Q/V LoRA adapters. While the current implementation focuses on Qwen, the approach is not architecture-specific and could, in principle, be applied to other models.
+</div>
 
-> Only Qwen models are supported natively for now. Other models need a
-> small custom integration (see [Other architectures](#other-architectures)).
+Give MuPACE a model, a dataset, and a training budget. One Python call trains a LoRA adapter with Muon and returns a model you can use right away. A pretrained, meta-learned scheduler automatically adjusts the learning rate throughout training.
 
-## Installation
+> **[MuPACE: Learning to Pace Muon for LoRA Fine-Tuning](https://arxiv.org/abs/2610.28072)**<br>
+> Jan Kobiolka · Christian Frey · Josif Grabocka · *ICLR 2027*
 
-Requires Python 3.10 or newer and Transformers 5.21.0 or newer.
-Install directly from GitHub.
-
-```bash
-python -m pip install "git+https://github.com/machinelearningnuremberg/mupace.git"
-```
-
-For JAX support, use the optional extra.
-
-```bash
-python -m pip install "mupace[jax] @ git+https://github.com/machinelearningnuremberg/mupace.git"
-```
-
-The scheduler weights are included in the package. Base models and Hugging Face
-datasets are downloaded on first use.
+[Quickstart](#quickstart) · [Use your own data](#use-your-own-data) · [Supported models](#supported-models) · [Examples](https://github.com/machinelearningnuremberg/mupace/tree/main/examples) · [JAX](#jax) · [Citation](#paper-and-citation)
 
 ## Quickstart
+
+Use Python 3.11+ with Git installed. This command installs MuPACE and its dependencies, including PyTorch and Transformers 5.21.0+.
+
+```bash
+python -m pip install git+https://github.com/machinelearningnuremberg/mupace.git
+```
+
+This example teaches Qwen3-0.6B to rephrase sentences. Set `budget=25` for a short run of 25 training updates. MuPACE runs on an NVIDIA GPU, Apple MPS, or CPU and picks one for you. The pretrained scheduler is included in the package. The base model and dataset are downloaded on first use.
 
 ```python
 import mupace
 
-result = mupace.adapt(
+model = mupace.adapt(
     model="Qwen/Qwen3-0.6B",
     dataset="Lots-of-LoRAs/task045_miscellaneous_sentence_paraphrasing",
-    budget=25,    # small dataset (~150 rows); use 200 for larger ones
-    rank=8,
-    alpha=16,
-    batch_size=None,
-    gradient_accumulation_steps=None,
-    seq_len=None,
+    budget=25,
 )
-result.save_pretrained("./my_adapter")
-print(result.generate("Rewrite the following sentence. The weather is lovely today."))
-
-model = mupace.load("./my_adapter")   # later, in a fresh process
+print(model.generate("Rewrite the following sentence. The train arrived early."))
+model.save_pretrained("./paraphraser")
 ```
 
-## What `adapt` does
-
-1. Checks that the model is supported, measures your examples to pick the batch
-   settings (see [Defaults](#defaults)), and checks that training fits in memory.
-2. Picks the device (CUDA, MPS, CPU) and precision (bf16 on CUDA, float32 elsewhere).
-   It uses FlashAttention-2 if installed, otherwise SDPA.
-3. Freezes the base model and adds rank-`rank` LoRA to the Q and V projections
-   (A ~ N(0, 1/d_in), B = 0, scale `alpha / rank`).
-4. Tokenizes with the model's chat template. Only completion tokens are supervised.
-5. Runs `budget` Muon updates. Before each update the scheduler sees features such as training
-   statistics plus a validation-loss batch.
-6. Every 25 updates, logs held-out loss on 256 examples per split. Test data is
-   only reported. It is never used for scheduler feedback.
-
-The scheduler comes pre-trained inside the package. Nothing to download, and it
-never changes while you train. Your fine-tuned model runs without it.
-
-## How the scheduler was trained
-
-Muon still picks the direction of each update. The scheduler, a small LSTM with about
-20K parameters, only sets the step size. It does this by making bounded adjustments
-to a cosine-style schedule, based on how training is going. It was meta-trained
-across many LoRA fine-tuning runs using a distribution of pretrained nanochat models with
-8–16 layers and embedding dimensions of 128–2048, a few Lots-of-LoRAs tasks, ranks 8–32, alpha 8–32 and budgets of 100–300 steps. Its
-goal was low validation loss over the later part of each run. After meta-training it
-is frozen and applied one-shot to new tasks, including much deeper models such as
-Qwen3-32B (64 layers), with no learning-rate search.
-
-## Defaults
-
-Rank **8**, alpha **16**, budget **200**, the settings used to evaluate MuPACE.
-Batch size, gradient accumulation and sequence length are picked from your data.
-To set them yourself, pass `batch_size` (the micro-batch), `gradient_accumulation_steps`
-or `seq_len`.
-
-## Data
-
-Every example is a **prompt** and a **completion**. The model learns to write the
-completion. `dataset` accepts the following inputs.
-
-* **A local file** in `.jsonl`, `.json`, `.csv` or `.parquet` format.
-* **A local folder** with one file per split, e.g. `train.jsonl` and `validation.jsonl`.
-* **A Hugging Face dataset id**, e.g. `"Lots-of-LoRAs/task045_miscellaneous_sentence_paraphrasing"`.
-* **A Python list** of `{"prompt": ..., "completion": ...}` dicts or `(prompt, completion)`
-  tuples, or a dict of such lists per split (`{"train": [...], "validation": [...]}`).
-
-The easiest start is a `.jsonl` file with one example per line.
-
-```json
-{"prompt": "Translate to German. Good morning", "completion": "Guten Morgen"}
-{"prompt": "Translate to German. Thank you", "completion": "Danke"}
-```
+To use the adapter later, load it in a fresh Python process. MuPACE loads the original model and applies the saved adapter. The learning rate scheduler only runs during training.
 
 ```python
-result = mupace.adapt(model="Qwen/Qwen3-0.6B", dataset="my_data.jsonl")
+import mupace
+
+model = mupace.load("./paraphraser")
+print(model.generate("Rewrite the following sentence. We moved the meeting to Friday."))
 ```
 
-Common column names like `input`/`output` or `question`/`answer` work too. For
-other names, pass `column_map={"prompt": "article", "completion": "summary"}`.
+## Use your own data
 
-If there's no validation split, ~10% of train is held out for it.
+Create a file called `train.jsonl` with one example per line. Put the user's request in `prompt` and the response you want in `completion`. For example, a translation dataset might start like this.
 
-By default, `adapt` uses up to 4,000 examples per split. Pass `max_examples=0` to use all examples.
+```jsonl
+{"prompt":"Translate into German: See you tomorrow.","completion":"Bis morgen."}
+{"prompt":"Translate into German: I have a question.","completion":"Ich habe eine Frage."}
+```
+
+Add more examples, then pass the file path to `adapt`. Try a new prompt to see how the model responds.
+
+```python
+import mupace
+
+model = mupace.adapt(model="Qwen/Qwen3-0.6B", dataset="train.jsonl")
+print(model.generate("Translate into German: Where is the train station?"))
+model.save_pretrained("./translator")
+```
+
+| Input | What to pass as `dataset` |
+| --- | --- |
+| Local file | A path ending in `.jsonl`, `.json`, `.csv`, or `.parquet` |
+| Directory | A folder containing split files such as `train.jsonl` and `validation.jsonl` |
+| Hugging Face | A dataset ID, as in the [quickstart](#quickstart) |
+| Python | A list of prompt/completion dictionaries or pairs, or a dictionary mapping split names to lists |
+
+MuPACE recognizes common column pairs such as `input`/`output` and `question`/`answer`. For custom names, pass `column_map={"prompt": "article", "completion": "summary"}`.
+
+MuPACE checks how well the model predicts responses on a separate set of examples to adjust the learning rate. If you omit the validation split, MuPACE sets aside about 10% of your training data for this purpose. It uses test examples only for reporting.
 
 ## Supported models
 
-* **Qwen3** dense models (e.g. Qwen3-0.6B, Qwen3-32B).
-* **Qwen3.8** text models (e.g. Qwen3.8-27B).
+| Model family | Support |
+| --- | --- |
+| Qwen3 dense | Built in, including Qwen3-0.6B and Qwen3-32B |
+| Qwen3.8 text | Built in, including Qwen3.8-27B |
+| Other architectures | See how to adapt a Llama-based model in the [SmolLM2 example](https://github.com/machinelearningnuremberg/mupace/blob/main/examples/custom_model.py) |
 
-MoE, quantized and multimodal models, and splitting one model across GPUs, are
-currently not supported.
+The full base model must fit on one device. MuPACE supports text only. It does not support mixture-of-experts models or quantized checkpoints. For data parallelism, see [Multiple GPUs](#multiple-gpus).
 
-### Multiple GPUs
+## Training settings
 
-Launch your script with `torchrun`.
+Start with the defaults and use `budget` to control how many updates to run. MuPACE chooses the batch size, gradient accumulation, and sequence length from your examples unless you override them.
+
+| Argument | Default | Meaning |
+| --- | --- | --- |
+| `budget` | `200` | Number of Muon updates. The quickstart uses 25 for a short run. |
+| `rank` | `8` | LoRA rank for the query and value projections |
+| `alpha` | `16` | LoRA scaling factor, applied as `alpha / rank` |
+| `batch_size` | `None` | Microbatch size, selected from the data |
+| `gradient_accumulation_steps` | `None` | Accumulation steps, selected from the data |
+| `seq_len` | `None` | Sequence length, selected from the data |
+| `max_examples` | `4000` | Maximum examples per split. Set to `0` to use all examples. |
+
+<details>
+<summary>What happens inside <code>adapt</code>?</summary>
+
+1. Check model support, estimate batch settings from example lengths, and check memory requirements.
+2. Select a device and precision. MuPACE uses bfloat16 on CUDA devices that support it and float32 otherwise. It uses FlashAttention-2 when available on CUDA and SDPA otherwise.
+3. Freeze the base model and attach LoRA adapters to the query and value projections. Initialize A from a zero-mean normal distribution with variance 1/dᵢₙ and B to zero.
+4. Format inputs with the model’s chat template and compute the supervised loss on completion tokens only.
+5. For each optimizer step, feed training statistics and a validation batch loss to the frozen scheduler, then apply the Muon update.
+6. Report loss on the training, validation, and available test splits before training, every 25 updates, and at the end. By default, evaluation uses up to 256 examples per split.
+
+</details>
+
+## Multiple GPUs
+
+To run a training script on four GPUs, use PyTorch data parallelism.
 
 ```bash
 torchrun --standalone --nproc_per_node=4 train.py
 ```
 
-Each GPU holds the full model and trains on a share of the data. Leave `device`
-unset or pass `"cuda"` for automatic assignment. Preloaded models must already
-be on their worker's GPU.
+Each worker needs enough memory for a full model replica. Leave `device` unset or use `"cuda"` for automatic placement. If you preload a model, place it on the worker’s GPU first.
 
-Call `adapt` and `save_pretrained` on **every** rank. Only rank 0 writes the
-adapter. Use `mupace.is_main_process()` only for your own prints and file writes,
-never around `save_pretrained`, which would hang.
+> [!IMPORTANT]
+> Call both `adapt` and `save_pretrained` on every rank. Only rank zero writes the adapter. Wrapping `save_pretrained` in `is_main_process()` can cause a hang. Use that guard for your own logging and file writes.
 
-### Other architectures
+## JAX
 
-Other models need a small custom integration that tells mupace where the Q and V
-layers are. See `examples/custom_model.py` for a full example on a Llama model.
+Install the optional JAX dependencies.
 
-### JAX
+```bash
+python -m pip install "mupace[jax] @ git+https://github.com/machinelearningnuremberg/mupace.git"
+```
+
+Use the JAX optimizer in your own training loop. This example assumes you already have the LoRA parameters, gradients, and training and validation losses.
 
 ```python
 import mupace.jax
 
-opt = mupace.jax.MuPACE(budget=200, rank=8, alpha=16)
-state = opt.init(lora)  # {"L0.q_proj": {"A": ..., "B": ...}, ...}
-lora, state, lr = opt.update(state, grads, lora, loss, valid_loss)  # jitted
+optimizer = mupace.jax.MuPACE(budget=200, rank=8, alpha=16)
+state = optimizer.init(lora)  # Example structure: {"L0.q_proj": {"A": a, "B": b}}
+lora, state, lr = optimizer.update(state, grads, lora, loss, valid_loss)
 ```
 
-Loading JAX models automatically is not included yet.
+## Paper and citation
 
-## Licensing
+MuPACE adapts the learning rate during LoRA fine-tuning without requiring a separate learning rate sweep for each problem. Muon determines the update direction, while a pretrained scheduler included in the package sets the step size. The scheduler is a small LSTM with about 20,000 parameters that uses training statistics and validation loss to adjust a cosine learning rate schedule within fixed bounds. Its weights remain frozen throughout fine-tuning.
 
-Apache-2.0, see [LICENSE](LICENSE). Copyright 2026 Jan Kobiolka, Technische
-Universität Nürnberg.
+[**MuPACE: Learning to Pace Muon for LoRA Fine-Tuning**](https://arxiv.org/abs/2610.28072)<br>
+Jan Kobiolka · Christian Frey · Josif Grabocka · ICLR 2027
 
-The scheduler and optimizer code is a modified port of code adapted from
-[`amoudgl/celo`](https://github.com/amoudgl/celo) (MIT), which in turn adapts
-[`google/learned_optimization`](https://github.com/google/learned_optimization)
-(Apache-2.0). See [NOTICE](NOTICE) for details.
+We evaluated MuPACE on **64 fine-tuning problems**. At a shared default peak learning rate, MuPACE achieved lower test loss than fixed schedules on **64–78% of problems**, depending on the schedule. A single MuPACE run performed comparably to fixed schedules whose peak learning rates were tuned separately for each problem.
+
+Although meta-trained only on models with up to 16 layers, MuPACE remained competitive with tuned schedules on **Qwen3-32B and Qwen3.8-27B (both 64 layers)** across eight unseen datasets, without retraining the scheduler or tuning the learning rate.
+
+<details>
+<summary>How we trained the scheduler</summary>
+
+We meta-trained the scheduler on pretrained nanochat models with 8–16 layers and widths ranging from 128 to 2,048. Across 100 Lots-of-LoRAs tasks, we used LoRA ranks of 8, 16, and 32, alpha values from 8 to 32, and budgets of 100 to 300 updates.
+
+We plan to release the meta-training pipeline separately.
+
+</details>
+
+<details>
+<summary>Cite MuPACE (BibTeX)</summary>
+
+```bibtex
+@inproceedings{kobiolka2027mupace,
+  title     = {{MuPACE}: Learning to Pace {Muon} for {LoRA} Fine-Tuning},
+  author    = {Kobiolka, Jan and Frey, Christian and Grabocka, Josif},
+  booktitle = {The Fifteenth International Conference on Learning Representations},
+  year      = {2027},
+  url       = {https://arxiv.org/abs/2610.28072}
+}
+```
+
+</details>
+
+## License and acknowledgments
+
+[Apache License 2.0](https://github.com/machinelearningnuremberg/mupace/blob/main/LICENSE) · Copyright 2026 Jan Kobiolka, Technische Universität Nürnberg.
+
+The scheduler and optimizer build on a modified port of [amoudgl/celo](https://github.com/amoudgl/celo) (MIT), which adapts [google/learned_optimization](https://github.com/google/learned_optimization) (Apache-2.0). See [NOTICE](https://github.com/machinelearningnuremberg/mupace/blob/main/NOTICE) for attribution.

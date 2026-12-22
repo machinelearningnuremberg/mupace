@@ -8,3 +8,7 @@ my_adapter/
 smollm2_adapter/
 .idea/
 .venv/
+.env
+.DS_Store
+/paraphraser/
+/translator/

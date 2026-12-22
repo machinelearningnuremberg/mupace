@@ -1,0 +1,35 @@
+cff-version: 1.2.0
+message: "If you use MuPACE, please cite the paper below."
+title: "MuPACE"
+type: software
+authors:
+  - family-names: Kobiolka
+    given-names: Jan
+  - family-names: Frey
+    given-names: Christian
+  - family-names: Grabocka
+    given-names: Josif
+repository-code: "https://github.com/machinelearningnuremberg/mupace"
+url: "https://arxiv.org/abs/2610.28072"
+license: Apache-2.0
+keywords:
+  - LoRA
+  - Muon
+  - fine-tuning
+  - learning rate scheduler
+  - learned optimizers
+preferred-citation:
+  type: conference-paper
+  title: "MuPACE: Learning to Pace Muon for LoRA Fine-Tuning"
+  authors:
+    - family-names: Kobiolka
+      given-names: Jan
+    - family-names: Frey
+      given-names: Christian
+    - family-names: Grabocka
+      given-names: Josif
+  collection-title: "The Fifteenth International Conference on Learning Representations"
+  conference:
+    name: "ICLR 2027"
+  year: 2027
+  url: "https://arxiv.org/abs/2610.28072"
